@@ -54,6 +54,15 @@ class JsonConfigTest {
 	@TempDir
 	Path dir;
 
+	@Test
+	void aByteOrderMarkFromWindowsEditorsIsIgnored() throws Exception {
+		Path file = dir.resolve("bom.json");
+		Files.writeString(file, "\uFEFF{\"configVersion\": 2, \"server\": {\"port\": 25999}}");
+		JsonConfig.Result<Config> result = config(file).load();
+		assertEquals(List.of(), result.warnings());
+		assertEquals(25999, result.config().server.port);
+	}
+
 	private JsonConfig<Config> config(Path file) {
 		return new JsonConfig<>(file, Config.class, Config::new, Set.of("weights"), new Rules(), LoggerFactory.getLogger("test"));
 	}

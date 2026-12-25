@@ -105,7 +105,7 @@ public final class ClipConcat {
 				throw e;
 			}
 			if (process.exitValue() != 0 || !Files.isRegularFile(staged, LinkOption.NOFOLLOW_LINKS) || Files.size(staged) == 0) {
-				String text = Files.isRegularFile(log) ? Files.readString(log, StandardCharsets.UTF_8) : "";
+				String text = Files.isRegularFile(log) ? new String(Files.readAllBytes(log), StandardCharsets.UTF_8) : "";
 				throw new IOException("ffmpeg could not join the clips (exit " + process.exitValue() + "): "
 						+ text.substring(Math.max(0, text.length() - 600)).strip());
 			}

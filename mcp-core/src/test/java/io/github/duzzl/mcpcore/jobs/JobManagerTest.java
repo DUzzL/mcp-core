@@ -34,6 +34,42 @@ class JobManagerTest {
 		managers.forEach(JobManager::close);
 	}
 
+	@Test
+	void imagesOfOldJobsAreDroppedWhenTheyTakeTooMuchMemory() throws Exception {
+		JobManager manager = realManager(4, 50);
+		byte[] image = new byte[(int) (JobManager.MAX_IMAGE_BYTES / 2)];
+		Job withoutImage = manager.submit("test", "no image", job -> new JsonObject());
+		assertTrue(withoutImage.awaitFinished(TIMEOUT));
+		List<Job> withImage = new ArrayList<>();
+		for (int i = 0; i < 3; i++) {
+			Job job = manager.submit("test", "image", context -> {
+				context.addImage(image, "image/png");
+				return new JsonObject();
+			});
+			assertTrue(job.awaitFinished(TIMEOUT));
+			withImage.add(job);
+		}
+		// Pruning runs right after a job has finished.
+		long deadline = System.nanoTime() + TIMEOUT.toNanos();
+		while (manager.get(withImage.getFirst().id()).isPresent() && System.nanoTime() < deadline) {
+			Thread.sleep(5);
+		}
+		assertTrue(manager.get(withImage.getFirst().id()).isEmpty(), "the oldest images are dropped");
+		assertTrue(manager.get(withImage.get(1).id()).isPresent());
+		assertTrue(manager.get(withImage.get(2).id()).isPresent());
+		assertTrue(manager.get(withoutImage.id()).isPresent(), "a job without images is kept");
+	}
+
+	@Test
+	void listEntriesHaveNoResult() throws Exception {
+		JobManager manager = realManager(4, 50);
+		Job job = manager.submit("test", "with result", context -> new JsonPrimitive("value"));
+		assertTrue(job.awaitFinished(TIMEOUT));
+		assertFalse(job.toListJson(manager.now()).has("result"));
+		assertTrue(job.toListJson(manager.now()).has("created_at"));
+		assertTrue(job.toJson(manager.now()).has("result"));
+	}
+
 	/** Holds submitted tasks until run manually, so queued states can be tested deterministically. */
 	private static final class ManualExecutor extends AbstractExecutorService {
 		final List<Runnable> pending = new ArrayList<>();

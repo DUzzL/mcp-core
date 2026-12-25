@@ -6,6 +6,9 @@ import io.github.duzzl.mcpcore.CoreTools;
 import io.github.duzzl.mcpcore.McpDispatcher;
 import io.github.duzzl.mcpcore.McpRegistry;
 import io.github.duzzl.mcpcore.jobs.JobManager;
+import io.github.duzzl.mcpcore.tools.Schema;
+import io.github.duzzl.mcpcore.tools.Tool;
+import io.github.duzzl.mcpcore.tools.ToolResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -23,11 +27,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -348,6 +358,89 @@ class McpHttpServerTest {
 	@Test
 	void serverIsBoundToLoopbackOnly() {
 		assertTrue(server.endpointUrl().startsWith("http://127.0.0.1:"));
+	}
+
+	@Test
+	void largeRequestsAreLimitedTogetherWhileSmallOnesStillPass() throws Exception {
+		stop();
+		int max = 16 << 20;
+		CountDownLatch entered = new CountDownLatch(2);
+		CountDownLatch release = new CountDownLatch(1);
+		McpRegistry registry = new McpRegistry();
+		registry.tool(new Tool("block", "Block", "Blocks until released.", Schema.object().build(), true, args -> {
+			entered.countDown();
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return ToolResult.json(new JsonObject());
+		}));
+		McpHttpServer limited = new McpHttpServer(
+				new McpHttpServer.Options("Test MCP", 0, List.of(), max, "testmcp.json", ""),
+				new McpDispatcher(registry, new McpDispatcher.ServerInfo("test-mcp", "Test MCP", "0.1.0-test", "test")),
+				Duration.ofSeconds(5), Duration.ofSeconds(2), 16);
+		limited.start();
+		try {
+			port = limited.port();
+			String call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"block\",\"arguments\":{}}}";
+			String large = call + " ".repeat(max - call.length());
+			List<CompletableFuture<Integer>> running = new ArrayList<>();
+			for (int i = 0; i < 2; i++) {
+				running.add(CompletableFuture.supplyAsync(() -> {
+					try {
+						return post(large).statusCode();
+					} catch (Exception e) {
+						throw new CompletionException(e);
+					}
+				}));
+			}
+			assertTrue(entered.await(10, TimeUnit.SECONDS));
+			String list = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}";
+			assertEquals(200, post(list).statusCode(), "small requests do not wait");
+			assertEquals(503, post(list + " ".repeat(200_000)).statusCode(), "no memory left for another large request");
+			release.countDown();
+			for (CompletableFuture<Integer> response : running) {
+				assertEquals(200, response.get(10, TimeUnit.SECONDS));
+			}
+			assertEquals(200, post(list + " ".repeat(200_000)).statusCode(), "the memory is given back");
+		} finally {
+			release.countDown();
+			limited.stop();
+		}
+	}
+
+	@Test
+	void aRefusedRequestDoesNotHoldItsConnectionForLong() throws Exception {
+		try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), port)) {
+			socket.setSoTimeout(10_000);
+			socket.getOutputStream().write(("POST /mcp HTTP/1.1\r\nHost: evil.example\r\nContent-Type: application/json\r\n"
+					+ "Content-Length: 4000\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+			assertTrue(new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8).startsWith("HTTP/1.1 403"));
+			// The answer is complete, the body never comes: the server gives up after about a second.
+			long start = System.nanoTime();
+			boolean closed = false;
+			while (!closed && System.nanoTime() - start < 5_000_000_000L) {
+				try {
+					socket.getOutputStream().write(' ');
+					Thread.sleep(100);
+				} catch (SocketException e) {
+					closed = true;
+				}
+			}
+			assertTrue(closed, "connection still open after 5 seconds");
+		}
+	}
+
+	@Test
+	void aPortInUseLeavesNoOpenSocketBehind() throws Exception {
+		ServerSocket socket = new ServerSocket();
+		McpHttpServer second = new McpHttpServer(
+				new McpHttpServer.Options("Test MCP", port, List.of(), 4096, "testmcp.json", ""),
+				new McpDispatcher(new McpRegistry(), new McpDispatcher.ServerInfo("test-mcp", "Test MCP", "0.1.0-test", "test")),
+				Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(5), 8, () -> socket);
+		assertThrows(BindException.class, second::start);
+		assertTrue(socket.isClosed());
 	}
 
 	@Test

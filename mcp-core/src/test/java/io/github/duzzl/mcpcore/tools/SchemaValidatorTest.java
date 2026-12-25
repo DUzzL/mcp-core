@@ -55,6 +55,13 @@ class SchemaValidatorTest {
 	}
 
 	@Test
+	void numbersThatOverflowToInfinityAreRefused() {
+		JsonObject schema = Schema.object().property("x", Schema.number()).build();
+		JsonObject arguments = com.google.gson.JsonParser.parseString("{\"x\":1e400}").getAsJsonObject();
+		assertEquals(1, SchemaValidator.validate(schema, arguments).size());
+	}
+
+	@Test
 	void numbersOutsideTheBoundsAreRefused() {
 		JsonObject schema = Schema.object().property("x", Schema.number().minimum(-30_000_000).maximum(30_000_000)).build();
 		assertTrue(SchemaValidator.validate(schema, JsonParser.parseString("{\"x\":29999999.5}")).isEmpty());

@@ -175,6 +175,32 @@ class ProjectStoreTest {
 	}
 
 	@Test
+	void temporaryFilesAreLeftAloneWhileAnotherGameUsesTheFolder() throws Exception {
+		ProjectStore first = TestReplays.store(dir.resolve("projects"));
+		first.create("base");
+		Path leftover = Files.writeString(first.projectPath("base", "tmp/old.part"), "x");
+		assertEquals(1, first.clearTemp());
+		assertFalse(Files.exists(leftover));
+
+		Path working = Files.writeString(first.projectPath("base", "tmp/render.part"), "x");
+		assertEquals(0, TestReplays.store(dir.resolve("projects")).clearTemp());
+		assertTrue(Files.exists(working), "the first game still works on it");
+		assertEquals(List.of("base"), first.list().stream().map(p -> p.name).toList(), "the lock file is not a project");
+		assertEquals(1, first.clearTemp(), "the owner may clean again");
+	}
+
+	@Test
+	void filesAreReplacedWithoutLeavingTemporaryOnes() throws Exception {
+		Path file = dir.resolve("new/folder/data.json");
+		AtomicFiles.writeString(file, "one");
+		AtomicFiles.writeString(file, "two \u00e4");
+		assertEquals("two \u00e4", Files.readString(file));
+		try (var files = Files.list(file.getParent())) {
+			assertEquals(List.of(file), files.toList());
+		}
+	}
+
+	@Test
 	void locateMapsWorkingCopiesBackToProjects() {
 		ProjectStore store = TestReplays.store(dir.resolve("projects"));
 		Path copy = dir.resolve("projects/base/replays/r12.test");

@@ -5,12 +5,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import io.github.duzzl.replaycore.project.AtomicFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -19,7 +19,7 @@ import java.util.Optional;
  * A shot list in video order. The project plan holds the shots of every working copy of a project (each shot names
  * its replay) and is stored as {@code <project>/plans/plan.json}; {@link #forReplay} gives the shots of one working
  * copy, as briefs plan and render them clip by clip. Shot IDs come from one counter per project.
- * Before M11 each working copy had its own file {@code plans/<replay_id>.json} with its own counter; {@link #migrate}
+ * Older versions kept one file {@code plans/<replay_id>.json} per working copy with its own counter; {@link #migrate}
  * merges those (shot IDs that two replays share stay as they are, new IDs are unique).
  */
 public final class Plan {
@@ -104,7 +104,7 @@ public final class Plan {
 	}
 
 	/**
-	 * The project plan made from the per-replay plan files of before M11: their shots one replay after another (in the
+	 * The project plan made from the per-replay plan files of older versions: their shots one replay after another (in the
 	 * order of the map), the ID counter above every counter so far. A shot whose ID an earlier replay already uses gets
 	 * a new ID (and so needs a new approval in confirm_shots); a replay's first shot becomes a cut (it rendered as one).
 	 *
@@ -145,7 +145,7 @@ public final class Plan {
 	public static JsonObject content(Shot shot) {
 		JsonObject json = GSON.toJsonTree(shot).getAsJsonObject();
 		json.remove("revision");
-		// The approval key names the replay already; leaving it out keeps approvals given before M11 valid.
+		// The approval key names the replay already; leaving it out keeps approvals from versions with one plan per replay valid.
 		json.remove("replay_id");
 		json.remove("warnings");
 		json.remove("problems");
@@ -208,9 +208,6 @@ public final class Plan {
 	}
 
 	public void save(Path file) throws IOException {
-		Files.createDirectories(file.getParent());
-		Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-		Files.writeString(temp, GSON.toJson(this) + "\n", StandardCharsets.UTF_8);
-		Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.writeString(file, GSON.toJson(this) + "\n");
 	}
 }

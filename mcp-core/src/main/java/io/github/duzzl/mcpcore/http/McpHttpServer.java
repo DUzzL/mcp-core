@@ -63,6 +63,12 @@ public final class McpHttpServer {
 	 * reset ("broken pipe"). Bounded in time by the body deadline as well.
 	 */
 	private static final long MAX_DISCARD_BYTES = 256L << 20;
+	/** How long the body of a request that was refused for another reason than its size is discarded. */
+	private static final Duration REFUSED_DISCARD_TIMEOUT = Duration.ofSeconds(1);
+	/** Request bodies held in memory at the same time, all connections together: this, or two of the largest size. */
+	private static final long MIN_BUFFERED_BYTES = 32L << 20;
+	/** Smaller bodies are not counted, so status and cancel calls never wait for large requests. */
+	private static final long UNCOUNTED_BODY_BYTES = 64L << 10;
 
 	/**
 	 * What differs between the mods that run a server.
@@ -101,6 +107,8 @@ public final class McpHttpServer {
 	private ScheduledExecutorService writeWatchdog;
 	private Semaphore connectionSlots;
 	private Semaphore dispatchSlots;
+	/** One permit per KiB of request body in memory. */
+	private Semaphore bodyMemory;
 	private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
 	private final LogThrottle acceptLog = new LogThrottle(Duration.ofMinutes(1));
 	/** At most one "Rejected MCP request" warning per minute: any web page can trigger them. */
@@ -134,11 +142,20 @@ public final class McpHttpServer {
 		}
 		// Always 127.0.0.1; the bind address is deliberately not configurable.
 		ServerSocket socket = sockets.create();
-		socket.setReuseAddress(true);
-		socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), options.port()));
+		try {
+			socket.setReuseAddress(true);
+			socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), options.port()));
+		} catch (IOException | RuntimeException e) {
+			try {
+				socket.close();
+			} catch (IOException ignored) {
+			}
+			throw e;
+		}
 		guard = new RequestGuard(socket.getLocalPort(), options.allowedOrigins(), options.maxRequestBytes(), options.configFile(), options.splitHint());
 		connectionSlots = new Semaphore(maxConnections);
 		dispatchSlots = new Semaphore(WORKER_THREADS);
+		bodyMemory = new Semaphore(kibibytes(Math.max(MIN_BUFFERED_BYTES, 2L * options.maxRequestBytes())));
 		connectionExecutor = Executors.newThreadPerTaskExecutor(
 				Thread.ofVirtual().name(options.name() + " HTTP ", 1).factory());
 		long periodMs = Math.max(25L, Math.min(MAX_WATCHDOG_PERIOD_MS, writeTimeout.toMillis() / 4));
@@ -255,8 +272,19 @@ public final class McpHttpServer {
 		}
 	}
 
+	private static int kibibytes(long bytes) {
+		return (int) Math.min(Integer.MAX_VALUE, (bytes + 1023) / 1024);
+	}
+
+	/** Permits of {@link #bodyMemory} for a body of this size. */
+	private static int bodyPermits(long bytes) {
+		return bytes <= UNCOUNTED_BODY_BYTES ? 0 : kibibytes(bytes);
+	}
+
 	private void handleConnection(Socket socket, Semaphore slots) {
 		OutputStream out = null;
+		Semaphore memory = bodyMemory;
+		int reserved = 0;
 		try {
 			socket.setTcpNoDelay(true);
 			long headDeadline = System.nanoTime() + headTimeout.toNanos();
@@ -317,13 +345,13 @@ public final class McpHttpServer {
 				if (contentLengths != null && !contentLengths.isEmpty()) {
 					sendJson(socket, out, 400, null, JsonRpc.error(null, JsonRpc.INVALID_REQUEST,
 							"Transfer-Encoding and Content-Length cannot both be present", null));
-					discardBody(socket, in, -1);
+					discardBody(socket, in, -1, REFUSED_DISCARD_TIMEOUT);
 					return;
 				}
 				if (transferEncodings.size() != 1 || !"chunked".equalsIgnoreCase(transferEncodings.getFirst())) {
 					sendJson(socket, out, 501, null, JsonRpc.error(null, JsonRpc.INVALID_REQUEST,
 							"Unsupported Transfer-Encoding", null));
-					discardBody(socket, in, -1);
+					discardBody(socket, in, -1, REFUSED_DISCARD_TIMEOUT);
 					return;
 				}
 				chunked = true;
@@ -335,7 +363,7 @@ public final class McpHttpServer {
 				if (contentLength == -2) {
 					sendJson(socket, out, 400, null, JsonRpc.error(null, JsonRpc.INVALID_REQUEST,
 							"Invalid Content-Length header", null));
-					discardBody(socket, in, -1);
+					discardBody(socket, in, -1, REFUSED_DISCARD_TIMEOUT);
 					return;
 				}
 			}
@@ -357,9 +385,20 @@ public final class McpHttpServer {
 					}
 				}
 				sendJson(socket, out, r.status(), r.allowHeader(), JsonRpc.error(null, JsonRpc.INVALID_REQUEST, r.message(), null));
-				discardBody(socket, in, chunked ? -1 : Math.max(0, contentLength));
+				discardBody(socket, in, chunked ? -1 : Math.max(0, contentLength),
+						r.status() == 413 ? bodyTimeout : REFUSED_DISCARD_TIMEOUT);
 				return;
 			}
+
+			// A chunked body does not announce its size, so it counts as the largest allowed one until it has been read.
+			int needed = bodyPermits(chunked ? guard.maxBodyBytes() : contentLength);
+			if (needed > 0 && !memory.tryAcquire(needed, bodyTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+				sendJson(socket, out, 503, null, JsonRpc.error(null, JsonRpc.INTERNAL_ERROR,
+						"The server is busy with other large requests. Try again in a moment.", null));
+				discardBody(socket, in, chunked ? -1 : contentLength, REFUSED_DISCARD_TIMEOUT);
+				return;
+			}
+			reserved = needed;
 
 			String expect = firstHeader(headers, "expect");
 			if (expect != null && "100-continue".equalsIgnoreCase(expect)) {
@@ -383,9 +422,12 @@ public final class McpHttpServer {
 			if (body == null) {
 				sendJson(socket, out, 413, null, JsonRpc.error(null, JsonRpc.INVALID_REQUEST,
 						guard.tooLargeMessage(-1), null));
-				discardBody(socket, in, -1);
+				discardBody(socket, in, -1, bodyTimeout);
 				return;
 			}
+			int used = Math.min(reserved, bodyPermits(body.length));
+			memory.release(reserved - used);
+			reserved = used;
 
 			String text;
 			try {
@@ -426,6 +468,7 @@ public final class McpHttpServer {
 			logger.error("Unexpected error while handling MCP request", e);
 			bestEffortJson(socket, out, 500, "Internal error");
 		} finally {
+			memory.release(reserved);
 			writeDeadlines.remove(socket);
 			activeSockets.remove(socket);
 			closeQuietly(socket);
@@ -439,14 +482,15 @@ public final class McpHttpServer {
 	 * answer. Closing with unread data would reset the connection and the client would only see a broken pipe.
 	 *
 	 * @param remaining body bytes still to come, or -1 when unknown (chunked: read until the client closes)
+	 * @param timeout   longest time to spend; the connection counts towards the connection limit until then
 	 */
-	private void discardBody(Socket socket, DeadlineInput in, long remaining) {
+	private void discardBody(Socket socket, DeadlineInput in, long remaining, Duration timeout) {
 		if (remaining == 0) {
 			return;
 		}
 		try {
 			socket.shutdownOutput();
-			in.setDeadline(System.nanoTime() + bodyTimeout.toNanos());
+			in.setDeadline(System.nanoTime() + timeout.toNanos());
 			long limit = remaining < 0 ? MAX_DISCARD_BYTES : Math.min(remaining, MAX_DISCARD_BYTES);
 			byte[] buffer = new byte[IO_BUFFER_BYTES];
 			long read = 0;
@@ -557,6 +601,7 @@ public final class McpHttpServer {
 			case 431 -> "Request Header Fields Too Large";
 			case 500 -> "Internal Server Error";
 			case 501 -> "Not Implemented";
+			case 503 -> "Service Unavailable";
 			default -> "Status";
 		};
 	}

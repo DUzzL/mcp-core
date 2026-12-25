@@ -288,7 +288,7 @@ class SpatialTest {
 		assertEquals(2, types.getFirst().largestGroups().getFirst().count());
 	}
 
-	// ---- block search and open space (M11) ----
+	// ---- block search and open space ----
 
 	@Test
 	void blockSearchCountsGroupsAndSortsByDistance() {

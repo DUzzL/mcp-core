@@ -450,7 +450,7 @@ class ShotsTest {
 		assertEquals(Plan.content(d), Plan.approvalContent(plan.shots, 2), "but not the next cut shot's");
 	}
 
-	// ---- project plan (M11) ----
+	// ---- project plan ----
 
 	private static Shot inReplay(String replayId, String id, long replayStart, long replayEnd, String transition) {
 		Shot s = keyed(id, replayStart, replayEnd, replayEnd - replayStart, transition);
@@ -550,7 +550,7 @@ class ShotsTest {
 		Shot a = keyed("sh1", 0, 1000, 1000, "cut");
 		com.google.gson.JsonObject before = Plan.content(a);
 		a.replayId = "r1";
-		assertEquals(before, Plan.content(a), "approvals given before M11 (shots without replay_id) stay valid");
+		assertEquals(before, Plan.content(a), "approvals of shots without replay_id stay valid");
 	}
 
 	@Test

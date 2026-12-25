@@ -202,6 +202,20 @@ public final class Job implements JobContext {
 		return true;
 	}
 
+	/** Bytes of all attached images. */
+	synchronized long imageBytes() {
+		long bytes = 0;
+		for (AttachedImage image : images) {
+			bytes += image.data().length;
+		}
+		return bytes;
+	}
+
+	/** The job for a list: with timestamps, without its result. */
+	public synchronized JsonObject toListJson(Instant now) {
+		return toJson(now, true, false);
+	}
+
 	/** The job as the model sees it: state, progress and result, without timestamps. */
 	public synchronized JsonObject toJson(Instant now) {
 		return toJson(now, false);
@@ -209,6 +223,10 @@ public final class Job implements JobContext {
 
 	/** @param timestamps also include created_at, started_at and finished_at (ISO-8601 UTC), for job lists */
 	public synchronized JsonObject toJson(Instant now, boolean timestamps) {
+		return toJson(now, timestamps, true);
+	}
+
+	private JsonObject toJson(Instant now, boolean timestamps, boolean withResult) {
 		JsonObject json = new JsonObject();
 		json.addProperty("job_id", id);
 		json.addProperty("type", type);
@@ -229,7 +247,7 @@ public final class Job implements JobContext {
 		if (finishedAt != null && timestamps) {
 			json.addProperty("finished_at", finishedAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
 		}
-		if (result != null) {
+		if (result != null && withResult) {
 			json.add("result", result.deepCopy());
 		}
 		if (error != null) {

@@ -7,12 +7,16 @@ import com.google.gson.JsonParseException;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -33,6 +37,7 @@ import java.util.regex.Pattern;
  */
 public final class ProjectStore {
 	public static final String PROJECT_FILE = "project.json";
+	private static final String LOCK_FILE = ".lock";
 	private static final Pattern WORKING_COPY_ID = Pattern.compile("^r[0-9]{1,6}$");
 	private static final Gson GSON = new GsonBuilder()
 			.setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
@@ -44,6 +49,8 @@ public final class ProjectStore {
 	private final Clock clock;
 	private final ReplayFormat format;
 	private final Logger logger;
+	/** Held until the game ends, see {@link #lockRoot()}. */
+	private FileLock rootLock;
 
 	/** @param logger receives warnings about damaged projects, under the mod's own name */
 	public ProjectStore(Path root, Clock clock, ReplayFormat format, Logger logger) {
@@ -131,9 +138,15 @@ public final class ProjectStore {
 	/**
 	 * Empties the tmp folder of every project. Only jobs use it, so call this at startup, before any job runs:
 	 * leftovers of a crash or a killed game (partial clips, trim copies) would otherwise stay forever.
-	 * A folder that cannot be cleaned is logged and skipped. Returns the number of deleted entries.
+	 * A folder that cannot be cleaned is logged and skipped. Nothing is deleted while another running game uses the same
+	 * project folder, because its jobs may be working there. Returns the number of deleted entries.
 	 */
 	public synchronized int clearTemp() throws ProjectException {
+		if (!lockRoot()) {
+			logger.warn("Another running game uses the project folder {}. Its temporary files are left alone. Do not change the same "
+					+ "project in both games at the same time.", root);
+			return 0;
+		}
 		int deleted = 0;
 		for (Project project : list()) {
 			try {
@@ -143,6 +156,45 @@ public final class ProjectStore {
 			}
 		}
 		return deleted;
+	}
+
+	/**
+	 * Marks the project folder as in use until the game ends. The operating system releases the lock, also after a crash.
+	 *
+	 * @return false if another running game holds it
+	 */
+	private boolean lockRoot() {
+		if (rootLock != null) {
+			return true;
+		}
+		FileChannel channel = null;
+		try {
+			Files.createDirectories(root);
+			channel = FileChannel.open(root.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+			FileLock lock = channel.tryLock();
+			if (lock != null) {
+				rootLock = lock;
+				return true;
+			}
+		} catch (OverlappingFileLockException e) {
+			// Held by another store in this game.
+		} catch (IOException e) {
+			// Read-only folder or a drive without file locks: behave as if no other game were running.
+			logger.debug("Could not lock the project folder", e);
+			closeQuietly(channel);
+			return true;
+		}
+		closeQuietly(channel);
+		return false;
+	}
+
+	private static void closeQuietly(FileChannel channel) {
+		if (channel != null) {
+			try {
+				channel.close();
+			} catch (IOException ignored) {
+			}
+		}
 	}
 
 	public synchronized Project get(String name) throws ProjectException {
@@ -174,7 +226,7 @@ public final class ProjectStore {
 				Files.deleteIfExists(temp);
 				throw e;
 			}
-			Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.replace(temp, target);
 			WorkingCopy copy = new WorkingCopy();
 			copy.id = id;
 			copy.source = sourceId;
@@ -266,12 +318,17 @@ public final class ProjectStore {
 
 	/** Project name and working copy ID for a working copy path, if it lies in a project. */
 	public java.util.Optional<String[]> locate(Path workingCopy) {
-		Path relative = root.relativize(workingCopy.toAbsolutePath().normalize());
+		Path file = workingCopy.toAbsolutePath().normalize();
+		if (!SafePaths.sameRoot(root, file)) {
+			// Another drive on Windows; relativize would throw.
+			return java.util.Optional.empty();
+		}
+		Path relative = root.relativize(file);
 		if (relative.getNameCount() != 3 || relative.startsWith("..") || !"replays".equals(relative.getName(1).toString())) {
 			return java.util.Optional.empty();
 		}
-		String file = relative.getName(2).toString();
-		String id = file.endsWith(format.extension()) ? file.substring(0, file.length() - format.extension().length()) : file;
+		String fileName = relative.getName(2).toString();
+		String id = fileName.endsWith(format.extension()) ? fileName.substring(0, fileName.length() - format.extension().length()) : fileName;
 		if (!WORKING_COPY_ID.matcher(id).matches() || SafePaths.checkName("Project", relative.getName(0).toString()) != null) {
 			return java.util.Optional.empty();
 		}
@@ -315,9 +372,6 @@ public final class ProjectStore {
 	}
 
 	private void save(Project project) throws IOException {
-		Path dir = projectDir(project.name);
-		Path temp = dir.resolve(PROJECT_FILE + ".tmp");
-		Files.writeString(temp, GSON.toJson(project) + "\n", StandardCharsets.UTF_8);
-		Files.move(temp, dir.resolve(PROJECT_FILE), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.writeString(projectDir(project.name).resolve(PROJECT_FILE), GSON.toJson(project) + "\n");
 	}
 }

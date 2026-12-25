@@ -4,12 +4,12 @@ import com.google.gson.FieldNamingPolicy;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import io.github.duzzl.replaycore.project.AtomicFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -104,9 +104,6 @@ public final class Approvals {
 	}
 
 	public void save(Path file) throws IOException {
-		Files.createDirectories(file.getParent());
-		Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-		Files.writeString(temp, GSON.toJson(this) + "\n", StandardCharsets.UTF_8);
-		Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.writeString(file, GSON.toJson(this) + "\n");
 	}
 }

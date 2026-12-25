@@ -5,12 +5,12 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import io.github.duzzl.replaycore.project.AtomicFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
 /**
  * The brief of a project as given by the model ({@code <project>/brief.json}), with a revision that grows on
@@ -52,10 +52,7 @@ public final class BriefStore {
 		JsonObject root = new JsonObject();
 		root.addProperty("revision", revision);
 		root.add("brief", brief);
-		Files.createDirectories(file.getParent());
-		Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-		Files.writeString(temp, GSON.toJson(root) + "\n", StandardCharsets.UTF_8);
-		Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.writeString(file, GSON.toJson(root) + "\n");
 		return new Stored(revision, brief);
 	}
 }

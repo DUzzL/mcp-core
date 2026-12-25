@@ -23,11 +23,14 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Runs long operations as jobs with IDs, progress and cancellation. The number of queued plus running
- * jobs is bounded; finished jobs are kept for status queries up to a limit, oldest dropped first.
+ * jobs is bounded; finished jobs are kept for status queries up to a limit (number of jobs and size of their images),
+ * oldest dropped first.
  */
 public final class JobManager implements AutoCloseable {
 	/** See {@link #waiters()}. */
 	private static final int MAX_WAITERS = 4;
+	/** Images of finished jobs kept in memory, all jobs together. The newest finished job is always kept. */
+	static final long MAX_IMAGE_BYTES = 128L << 20;
 
 	private final Logger logger;
 	private final Semaphore waiters = new Semaphore(MAX_WAITERS);
@@ -142,6 +145,15 @@ public final class JobManager implements AutoCloseable {
 		int excess = finished.size() - keepFinishedJobs;
 		for (int i = 0; i < excess; i++) {
 			jobs.remove(finished.get(i).id());
+		}
+		long imageBytes = 0;
+		for (int i = finished.size() - 1; i >= Math.max(0, excess); i--) {
+			long bytes = finished.get(i).imageBytes();
+			imageBytes += bytes;
+			// Dropping a job without images would not free anything.
+			if (bytes > 0 && imageBytes > MAX_IMAGE_BYTES && i < finished.size() - 1) {
+				jobs.remove(finished.get(i).id());
+			}
 		}
 	}
 

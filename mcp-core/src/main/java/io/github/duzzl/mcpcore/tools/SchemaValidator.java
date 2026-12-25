@@ -214,7 +214,8 @@ public final class SchemaValidator {
 			case "array" -> value.isJsonArray();
 			case "string" -> value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
 			case "boolean" -> value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean();
-			case "number" -> value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber();
+			// A literal like 1e400 is valid JSON but overflows to infinity.
+			case "number" -> value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber() && Double.isFinite(value.getAsDouble());
 			case "integer" -> isInteger(value);
 			case "null" -> value.isJsonNull();
 			default -> true;

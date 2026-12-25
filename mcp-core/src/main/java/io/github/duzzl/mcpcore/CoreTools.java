@@ -58,9 +58,7 @@ public final class CoreTools {
 					JsonArray list = new JsonArray();
 					for (Job job : jobs.list()) {
 						if (includeFinished || !job.state().isFinished()) {
-							JsonObject json = job.toJson(now, true);
-							json.remove("result");
-							list.add(json);
+							list.add(job.toListJson(now));
 						}
 					}
 					JsonObject result = new JsonObject();
