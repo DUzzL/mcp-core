@@ -1,0 +1,11 @@
+pluginManagement {
+	repositories {
+		mavenCentral()
+		gradlePluginPortal()
+	}
+}
+
+rootProject.name = 'mcp-core-root'
+
+include 'mcp-core'
+include 'replay-core'

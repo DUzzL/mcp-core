@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "duzzl-mcp-core",
+	"version": "${version}",
+	"name": "MCP Core",
+	"description": "Library: the local MCP server, tool, job and config code shared by Flashback MCP, Replay MCP and Axiom MCP.",
+	"authors": [
+		"DUzzL"
+	],
+	"license": "GPL-3.0-or-later",
+	"environment": "client",
+	"depends": {
+		"java": ">=25"
+	},
+	"custom": {
+		"modmenu": {
+			"badges": [
+				"library"
+			]
+		}
+	}
+}

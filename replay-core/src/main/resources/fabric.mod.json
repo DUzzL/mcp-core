@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "duzzl-replay-core",
+	"version": "${version}",
+	"name": "Replay Core",
+	"description": "Library: the scene analysis, brief, shot planning, approval and project code shared by Flashback MCP and Replay MCP.",
+	"authors": [
+		"DUzzL"
+	],
+	"license": "GPL-3.0-or-later",
+	"environment": "client",
+	"depends": {
+		"java": ">=25",
+		"duzzl-mcp-core": ">=${version} <2"
+	},
+	"custom": {
+		"modmenu": {
+			"badges": [
+				"library"
+			]
+		}
+	}
+}
